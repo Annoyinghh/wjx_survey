@@ -1,26 +1,27 @@
 from flask import Flask, render_template, request, jsonify, session
 from user import user_bp, init_db
-from config import DB_TYPE, DB_CONFIG, MYSQL_CONFIG
-from survey_filler_http import SurveyFillerHTTP as SurveyFiller
+from config import DB_TYPE, DB_CONFIG
+# 使用无头 Selenium 模式：不弹出浏览器窗口，但有完整 JS 执行能力，不会被反爬拦截
+from survey_filler_selenium import SurveyFillerSelenium as SurveyFiller
 from survey_parser_http import SurveyParserHTTP as SurveyParser
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import re
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(encoding='utf-8')
 print("使用 HTTP 模式（云端兼容）")
 print(f"数据库类型: {DB_TYPE}")
 
 # 初始化数据库（创建表和默认管理员）
 try:
     init_db()
-    print("✓ 数据库初始化完成")
+    print("[OK] 数据库初始化完成")
 except Exception as e:
-    print(f"⚠ 数据库初始化出错: {e}")
+    print(f"[ERROR] 数据库初始化出错: {e}")
 
 try:
     import pymysql
@@ -46,9 +47,6 @@ progress_lock = threading.Lock()
 app = Flask(__name__)
 app.secret_key = 'wjx_survey_secret_key'
 app.register_blueprint(user_bp, url_prefix='/user')
-
-# 数据库配置 - MySQL
-DB_CONFIG = MYSQL_CONFIG
 
 
 def get_db_connection():
@@ -166,52 +164,50 @@ def submit():
                 print(f"记录问卷和扣积分时出错: {e}")
         
         # 使用线程池并行填写
-        def fill_single_survey(survey_index):
+        def fill_single_survey(attempt_index):
             """填写单份问卷（保证浏览器一定被关闭）"""
             # 检查是否需要停止
             with progress_lock:
                 if progress_data['should_stop']:
-                    print(f"任务已被中断，跳过第 {survey_index} 份问卷")
+                    print(f"任务已被中断，跳过第 {attempt_index} 次尝试")
                     return False
             
             filler = None
             try:
-                print(f"开始填写第 {survey_index} 份问卷")
+                print(f"开始第 {attempt_index} 次提交尝试")
                 filler = SurveyFiller()
                 filler.use_ai = use_ai
                 filler.weights = weights_dict
-                print(f"设置权重: {json.dumps(weights_dict, ensure_ascii=False, indent=2)}")
                 
                 # 再次检查是否需要停止
                 with progress_lock:
                     if progress_data['should_stop']:
-                        print(f"任务已被中断，停止填写第 {survey_index} 份问卷")
                         return False
                 
-                result = filler.fill_survey(url)
+                result = filler.fill_survey(url, weights=weights_dict)
                 
                 # 更新进度和记录（在填写完成后）
                 with progress_lock:
                     if result:
-                        print(f"第 {survey_index} 份问卷填写成功")
+                        print(f"第 {attempt_index} 次尝试：填写成功")
                         progress_data['success_count'] += 1
                         status = 'success'
                     else:
-                        print(f"第 {survey_index} 份问卷填写失败")
+                        print(f"第 {attempt_index} 次尝试：填写失败")
                         progress_data['failed_count'] += 1
                         status = 'failed'
-                    # 更新current为已完成的总数
-                    progress_data['current'] = progress_data['success_count'] + progress_data['failed_count']
+                    # 更新current为当前成功数，这会让前端进度条按成功数计算
+                    progress_data['current'] = progress_data['success_count']
                 
                 # 记录问卷填写和扣积分
                 record_survey_and_deduct_points(user_id, url, status)
                 
                 return result
             except Exception as e:
-                print(f"第 {survey_index} 份问卷填写异常: {e}")
+                print(f"第 {attempt_index} 次尝试异常: {e}")
                 with progress_lock:
                     progress_data['failed_count'] += 1
-                    progress_data['current'] = progress_data['success_count'] + progress_data['failed_count']
+                    progress_data['current'] = progress_data['success_count']
                 # 记录失败的问卷
                 record_survey_and_deduct_points(user_id, url, 'error')
                 return False
@@ -221,30 +217,56 @@ def submit():
                     if filler is not None:
                         filler.close()
                 except Exception as close_err:
-                    print(f"关闭浏览器时出错: {close_err}")
+                    pass
         
         # 在后台线程中执行填写任务
         def run_fill_tasks():
             try:
-                if count > 1:
-                    max_workers = min(count, 3)
-                    print(f"使用 {max_workers} 个并发线程")
+                max_workers = min(count, 3) if count > 1 else 1
+                print(f"使用 {max_workers} 个并发线程，目标成功数：{count}")
+                
+                attempt = 0
+                max_attempts = count * 3 # 最多尝试3倍次数，防止死循环
+                
+                from concurrent.futures import wait, FIRST_COMPLETED
+                
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = set()
                     
-                    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                        futures = [pool.submit(fill_single_survey, i+1) for i in range(count)]
+                    # 初始提交一批任务
+                    for _ in range(min(max_workers, count)):
+                        attempt += 1
+                        futures.add(pool.submit(fill_single_survey, attempt))
+                    
+                    while futures:
+                        # 等待任意一个任务完成
+                        done, futures = wait(futures, return_when=FIRST_COMPLETED)
                         
-                        for future in as_completed(futures):
+                        for future in done:
                             try:
                                 future.result()
                             except Exception as e:
                                 print(f"任务执行异常: {e}")
-                else:
-                    fill_single_survey(1)
+                                
+                            # 检查是否还需要提交新任务
+                            with progress_lock:
+                                current_success = progress_data['success_count']
+                                should_stop = progress_data['should_stop']
+                            
+                            # 如果还没达到目标且没有被停止，且没超最大尝试次数，则继续派发
+                            if current_success < count and not should_stop and attempt < max_attempts:
+                                attempt += 1
+                                futures.add(pool.submit(fill_single_survey, attempt))
+                                
+                        with progress_lock:
+                            if progress_data['should_stop'] or progress_data['success_count'] >= count:
+                                break
+                                
             finally:
                 # 标记任务完成
                 with progress_lock:
                     progress_data['is_running'] = False
-                    print(f"所有任务完成 - 成功: {progress_data['success_count']}, 失败: {progress_data['failed_count']}")
+                    print(f"所有任务结束 - 成功: {progress_data['success_count']}, 失败: {progress_data['failed_count']}")
         
         # 启动后台线程
         thread = threading.Thread(target=run_fill_tasks, daemon=True)
@@ -492,6 +514,7 @@ def admin_delete_user(user_id):
         conn.close()
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
+    port = int(os.environ.get('PORT', 5002))
     debug = os.environ.get('FLASK_ENV') == 'development'
-    app.run(host='0.0.0.0', port=port, debug=debug)
+    # use_reloader=False 防止文件变更时热重载杀死后台填写线程
+    app.run(host='0.0.0.0', port=port, debug=debug, use_reloader=False)

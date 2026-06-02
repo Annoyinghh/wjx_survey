@@ -57,7 +57,7 @@ class SurveyFillerHTTP:
             print("AI 答案生成器未安装，将使用默认答案")
 
     def fill_survey(self, url, weights=None):
-        """填写并提交问卷"""
+        """填写并提交问卷（支持多页问卷）"""
         try:
             print(f"开始填写问卷: {url}")
             if weights:
@@ -65,7 +65,8 @@ class SurveyFillerHTTP:
             print(f"权重设置: {json.dumps(self.weights, ensure_ascii=False, indent=2)}")
             
             # 1. 获取问卷页面
-            response = self.session.get(url, timeout=30)
+            clean_url = url.split('#')[0]
+            response = self.session.get(clean_url, timeout=30)
             response.encoding = 'utf-8'
             
             if response.status_code != 200:
@@ -75,7 +76,11 @@ class SurveyFillerHTTP:
             html = response.text
             soup = BeautifulSoup(html, 'html.parser')
             
-            # 2. 解析问卷结构
+            # 2. 检测是否为多页问卷并获取总页数
+            total_pages = self._detect_pages(html, soup)
+            print(f"问卷共 {total_pages} 页")
+            
+            # 3. 解析问卷结构（所有页的题目都在第一次请求的 HTML 中）
             questions = self._parse_questions(soup)
             if not questions:
                 print("未找到问题")
@@ -83,15 +88,15 @@ class SurveyFillerHTTP:
             
             print(f"找到 {len(questions)} 个问题")
             
-            # 3. 生成答案
+            # 4. 生成答案
             answers = self._generate_answers(questions)
             print(f"生成了 {len(answers)} 个答案")
             
-            # 4. 构建提交数据
+            # 5. 构建提交数据
             submit_data = self._build_submit_data(soup, html, url, answers)
             
-            # 5. 提交问卷
-            result = self._submit_survey(url, submit_data)
+            # 6. 提交问卷（多页问卷也是一次性提交所有答案）
+            result = self._submit_survey(url, submit_data, total_pages)
             
             return result
             
@@ -100,6 +105,35 @@ class SurveyFillerHTTP:
             import traceback
             traceback.print_exc()
             return False
+
+    def _detect_pages(self, html, soup):
+        """检测问卷页数"""
+        total_pages = 1
+        
+        # 方法1: 查找分页按钮（下一页）
+        next_btn = soup.find('div', id='divNext') or soup.find('a', id='ctlNext')
+        if next_btn:
+            # 查找页码指示器
+            page_indicators = soup.find_all('div', class_=lambda x: x and 'page' in str(x).lower())
+            if page_indicators:
+                total_pages = max(total_pages, len(page_indicators))
+        
+        # 方法2: 从 JS 中提取页数
+        page_match = re.search(r'totalPage["\']?\s*[:=]\s*(\d+)', html)
+        if page_match:
+            total_pages = int(page_match.group(1))
+        
+        # 方法3: 检查 fieldset/page 分隔
+        fieldsets = soup.find_all('fieldset')
+        if len(fieldsets) > 1:
+            total_pages = max(total_pages, len(fieldsets))
+        
+        # 方法4: 查找 pgnBtn（翻页按钮容器）
+        pgn_btns = soup.find_all('div', class_='pgnBtn')
+        if pgn_btns:
+            total_pages = max(total_pages, len(pgn_btns) + 1)
+        
+        return total_pages
 
     def _parse_questions(self, soup):
         """解析问卷中的所有问题"""
@@ -449,7 +483,17 @@ class SurveyFillerHTTP:
             ktimes = random.randint(60, 180)
             current_time = int(time.time() * 1000)
             starttime = current_time - ktimes * 1000
-            
+
+            jqnonce = js_params.get('jqnonce', self._generate_jqnonce())
+
+            # 计算 jqsign
+            b = ktimes % 10
+            if b == 0:
+                b = 1
+            jqsign = ''
+            for char in jqnonce:
+                jqsign += chr(ord(char) ^ b)
+
             # 问卷星需要的核心参数
             submit_data = {
                 'submitdata': submitdata,
@@ -457,11 +501,10 @@ class SurveyFillerHTTP:
                 'starttime': str(starttime),
                 'source': js_params.get('source', 'directphone'),
                 'hlv': js_params.get('hlv', '1'),
-                'jqnonce': js_params.get('jqnonce', self._generate_jqnonce()),
-                'jqsign': js_params.get('jqsign', ''),
+                'jqnonce': jqnonce,
+                'jqsign': js_params.get('jqsign') or jqsign,
                 'rn': js_params.get('rn', ''),
-            }
-            
+            }            
             # 移除空值
             submit_data = {k: v for k, v in submit_data.items() if v}
             
@@ -504,8 +547,8 @@ class SurveyFillerHTTP:
         chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
         return ''.join(random.choice(chars) for _ in range(16))
 
-    def _submit_survey(self, url, submit_data):
-        """提交问卷"""
+    def _submit_survey(self, url, submit_data, total_pages=1):
+        """提交问卷（支持多页）"""
         try:
             # 清理 URL（移除 # 及其后面的内容）
             clean_url = url.split('#')[0]
@@ -531,12 +574,23 @@ class SurveyFillerHTTP:
             # 或者: https://v.wjx.cn/joinnew/processjq.ashx
             submit_url = f"{base_url}/joinnew/processjq.ashx"
             
-            # 添加问卷 ID 到提交数据
+            # 分离 URL 参数和 POST 数据
+            submitdata_val = submit_data.pop('submitdata', '')
+            
+            # 添加问卷 ID 到 URL 参数
             submit_data['shortid'] = survey_id
+            submit_data['curID'] = survey_id
             submit_data['t'] = str(int(time.time() * 1000))
+            submit_data['submittype'] = '1'
+            
+            # 多页问卷：设置当前页为最后一页（表示所有页都已填完）
+            if total_pages > 1:
+                submit_data['curpage'] = str(total_pages)
+                print(f"多页问卷: 共 {total_pages} 页，提交最终页")
             
             print(f"提交 URL: {submit_url}")
             print(f"问卷 ID: {survey_id}")
+            print(f"URL 参数: {json.dumps(submit_data, ensure_ascii=False)}")
             
             # 设置提交请求头
             submit_headers = {
@@ -553,7 +607,8 @@ class SurveyFillerHTTP:
             # 发送提交请求
             response = self.session.post(
                 submit_url,
-                data=submit_data,
+                params=submit_data,
+                data={'submitdata': submitdata_val},
                 headers=submit_headers,
                 timeout=30
             )
@@ -600,6 +655,10 @@ class SurveyFillerHTTP:
                     except:
                         pass
                     
+                    if "<title>系统提示</title>" in response_text or "class='error'" in response_text:
+                        print("被问卷星拦截 (系统提示验证/错误)")
+                        return False
+
                     print(f"提交完成，响应: {response_text[:200]}")
                     # 如果没有明确错误，假设成功
                     return True

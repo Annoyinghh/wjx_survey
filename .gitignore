@@ -25,3 +25,10 @@ wheels/
 .env.local
 .DS_Store
 *.log
+debug_*.png
+validation_fail_*.png
+e2e_final.png
+test_next_success.png
+dom_after_click.txt
+fieldset1_error.html
+labels.txt

@@ -3,7 +3,7 @@ import hashlib
 import datetime
 import os
 from flask import Blueprint, request, session, jsonify, g
-from config import DB_TYPE, DB_CONFIG, MYSQL_CONFIG
+from config import DB_TYPE, DB_CONFIG
 
 try:
     import pymysql
