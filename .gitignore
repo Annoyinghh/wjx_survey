@@ -1,0 +1,11 @@
+build/
+dist/
+*.pyc
+__pycache__/
+*.db
+*.exe
+*.log
+Redis/*.rdb
+Redis/*.txt
+logs/
+.git/

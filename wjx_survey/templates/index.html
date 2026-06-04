@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>问卷星自动填答系统 - 桌面版</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px 15px;
+            background: #f8fafc;
+            color: #0f172a;
+        }
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+        .glass-card {
+            background: #ffffff;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            border: 1px solid #e2e8f0;
+        }
+        .nav-tabs {
+            border-bottom: 2px solid #e2e8f0;
+            margin-bottom: 20px;
+        }
+        .nav-tabs .nav-link {
+            border: none;
+            color: #64748b;
+            font-weight: 500;
+            padding: 10px 20px;
+        }
+        .nav-tabs .nav-link.active {
+            color: #4f46e5;
+            background: none;
+            border-bottom: 2px solid #4f46e5;
+        }
+        .question-card {
+            margin-bottom: 15px;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+        }
+        .progress {
+            height: 1rem;
+            border-radius: 999px;
+            background-color: #e2e8f0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="text-center mb-4">
+            <h2 class="fw-bold" style="color: #1e293b;">问卷星自动填答系统</h2>
+            <p class="text-muted">本地桌面版 v3.0</p>
+        </div>
+
+        <div class="glass-card p-4">
+            <!-- Tabs -->
+            <ul class="nav nav-tabs" id="myTab" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" id="fill-tab" data-bs-toggle="tab" data-bs-target="#fill" type="button" role="tab">填写问卷</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="settings-tab" data-bs-toggle="tab" data-bs-target="#settings" type="button" role="tab">系统设置</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="history-tab" data-bs-toggle="tab" data-bs-target="#history" type="button" role="tab">任务历史</button>
+                </li>
+            </ul>
+
+            <!-- Tab Content -->
+            <div class="tab-content" id="myTabContent">
+                
+                <!-- 填写问卷 Tab -->
+                <div class="tab-pane fade show active" id="fill" role="tabpanel">
+                    <form id="surveyForm">
+                        <div class="mb-3">
+                            <label for="url" class="form-label">问卷链接</label>
+                            <div class="input-group">
+                                <input type="url" class="form-control" id="url" name="url" required placeholder="https://www.wjx.cn/vm/xxxxx.aspx">
+                                <button type="button" class="btn btn-primary" id="parseBtn">解析问卷</button>
+                            </div>
+                        </div>
+
+                        <div class="mb-3" id="engineConfig">
+                            <label for="engine" class="form-label">填答引擎</label>
+                            <select class="form-select" id="engine" name="engine">
+                                <option value="selenium">无头浏览器 (防封锁强，模拟真人)</option>
+                                <option value="http">纯HTTP协议 (速度快，但容易被拦截)</option>
+                            </select>
+                        </div>
+
+                        <div id="surveyContent" style="display: none;">
+                            <h4 id="surveyTitle" class="mb-3 text-primary"></h4>
+                            
+                            <div class="form-check form-switch mb-3">
+                                <input class="form-check-input" type="checkbox" id="useAI">
+                                <label class="form-check-label" for="useAI">使用AI智能回答填空题 (需在设置中配置API Key)</label>
+                            </div>
+                            
+                            <div id="questionsContainer"></div>
+                            
+                            <div class="mb-4 mt-3">
+                                <label for="count" class="form-label">填写份数 (建议单次不超过 200 份)</label>
+                                <input type="number" class="form-control" id="count" name="count" min="1" max="500" value="50" required>
+                            </div>
+                            
+                            <button type="submit" class="btn btn-success w-100 py-2 fw-bold">开始全自动填写</button>
+                        </div>
+                    </form>
+
+                    <div id="result" class="mt-3"></div>
+                    
+                    <!-- 进度面板 -->
+                    <div id="progressContainer" class="mt-4" style="display: none;">
+                        <div class="card border-primary">
+                            <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
+                                <h6 class="mb-0">任务运行中...</h6>
+                                <button type="button" class="btn btn-danger btn-sm" id="stopBtn">停止任务</button>
+                            </div>
+                            <div class="card-body">
+                                <div class="progress mb-2">
+                                    <div id="progressBar" class="progress-bar progress-bar-striped progress-bar-animated bg-success" role="progressbar" style="width: 0%">0%</div>
+                                </div>
+                                <div id="progressText" class="text-muted small mb-2">准备中...</div>
+                                <div class="d-flex justify-content-between font-monospace small">
+                                    <span class="text-success fw-bold">成功: <span id="successCount">0</span></span>
+                                    <span class="text-danger fw-bold">失败: <span id="failedCount">0</span></span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 设置 Tab -->
+                <div class="tab-pane fade" id="settings" role="tabpanel">
+                    <form id="settingsForm">
+                        <h6 class="border-bottom pb-2 mb-3">代理设置 (防封IP)</h6>
+                        <div class="mb-3">
+                            <label class="form-label">代理 API 提取链接</label>
+                            <input type="text" class="form-control" id="proxy_api" placeholder="例如: http://api.xiequ.cn/...">
+                            <div class="form-text">每次请求动态获取一个代理IP，防封锁必备。</div>
+                        </div>
+
+                        <h6 class="border-bottom pb-2 mb-3 mt-4">AI 设置 (填空题)</h6>
+                        <div class="mb-3">
+                            <label class="form-label">OpenAI API Key</label>
+                            <input type="password" class="form-control" id="openai_api_key">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">API Base URL</label>
+                            <input type="text" class="form-control" id="api_base_url" placeholder="https://api.openai.com/v1">
+                        </div>
+
+                        <h6 class="border-bottom pb-2 mb-3 mt-4">高级设置</h6>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">并发线程数 (1-5)</label>
+                                <input type="number" class="form-control" id="threads" min="1" max="10" value="3">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">失败重试次数</label>
+                                <input type="number" class="form-control" id="max_retries" min="0" max="5" value="3">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">单份耗时范围 (秒)</label>
+                                <div class="input-group">
+                                    <input type="number" class="form-control" id="ktimes_min" value="60">
+                                    <span class="input-group-text">-</span>
+                                    <input type="number" class="form-control" id="ktimes_max" value="180">
+                                </div>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label">提交间隔 (秒)</label>
+                                <div class="input-group">
+                                    <input type="number" class="form-control" id="wait_min" value="2">
+                                    <span class="input-group-text">-</span>
+                                    <input type="number" class="form-control" id="wait_max" value="8">
+                                </div>
+                            </div>
+                        </div>
+                        <button type="submit" class="btn btn-primary mt-2">保存设置</button>
+                        <div id="settingsResult" class="mt-2"></div>
+                    </form>
+                </div>
+
+                <!-- 历史记录 Tab -->
+                <div class="tab-pane fade" id="history" role="tabpanel">
+                    <button class="btn btn-outline-secondary btn-sm mb-3" id="refreshHistoryBtn">刷新记录</button>
+                    <div class="table-responsive">
+                        <table class="table table-hover table-sm">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>时间</th>
+                                    <th>问卷链接</th>
+                                    <th>目标份数</th>
+                                    <th class="text-success">成功</th>
+                                    <th class="text-danger">失败</th>
+                                    <th>耗时(秒)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="historyTableBody">
+                                <!-- JS populate -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // Tab switching logic (bootstrap handles it mainly, but we can hook in)
+        document.getElementById('history-tab').addEventListener('click', loadHistory);
+        document.getElementById('refreshHistoryBtn').addEventListener('click', loadHistory);
+        document.getElementById('settings-tab').addEventListener('click', loadSettings);
+
+        // --- Settings Management ---
+        async function loadSettings() {
+            try {
+                const res = await fetch('/api/config');
+                const config = await res.json();
+                document.getElementById('proxy_api').value = config.proxy_api || '';
+                document.getElementById('openai_api_key').value = config.openai_api_key || '';
+                document.getElementById('api_base_url').value = config.api_base_url || 'https://api.openai.com/v1';
+                document.getElementById('threads').value = config.threads || 3;
+                document.getElementById('max_retries').value = config.max_retries || 3;
+                document.getElementById('ktimes_min').value = config.ktimes_min || 60;
+                document.getElementById('ktimes_max').value = config.ktimes_max || 180;
+                document.getElementById('wait_min').value = config.wait_min || 2;
+                document.getElementById('wait_max').value = config.wait_max || 8;
+            } catch(e) {
+                console.error("加载设置失败", e);
+            }
+        }
+
+        document.getElementById('settingsForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const config = {
+                proxy_api: document.getElementById('proxy_api').value,
+                openai_api_key: document.getElementById('openai_api_key').value,
+                api_base_url: document.getElementById('api_base_url').value,
+                threads: parseInt(document.getElementById('threads').value),
+                max_retries: parseInt(document.getElementById('max_retries').value),
+                ktimes_min: parseInt(document.getElementById('ktimes_min').value),
+                ktimes_max: parseInt(document.getElementById('ktimes_max').value),
+                wait_min: parseInt(document.getElementById('wait_min').value),
+                wait_max: parseInt(document.getElementById('wait_max').value)
+            };
+            try {
+                const res = await fetch('/api/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config)
+                });
+                const result = await res.json();
+                const msgBox = document.getElementById('settingsResult');
+                msgBox.innerHTML = `<span class="text-success">${result.message}</span>`;
+                setTimeout(() => msgBox.innerHTML = '', 3000);
+            } catch(e) {
+                alert("保存失败");
+            }
+        });
+
+        // --- History Management ---
+        async function loadHistory() {
+            try {
+                const res = await fetch('/api/history');
+                const data = await res.json();
+                if(data.status === 'success') {
+                    const tbody = document.getElementById('historyTableBody');
+                    tbody.innerHTML = '';
+                    data.data.forEach(row => {
+                        const tr = document.createElement('tr');
+                        const urlShort = row.survey_url.length > 30 ? row.survey_url.substring(0,30) + '...' : row.survey_url;
+                        tr.innerHTML = `
+                            <td class="small text-muted">${row.created_at}</td>
+                            <td><a href="${row.survey_url}" target="_blank" title="${row.survey_url}">${urlShort}</a></td>
+                            <td>${row.total_count}</td>
+                            <td class="text-success fw-bold">${row.success_count}</td>
+                            <td class="text-danger">${row.failed_count}</td>
+                            <td>${row.duration}s</td>
+                        `;
+                        tbody.appendChild(tr);
+                    });
+                }
+            } catch (e) {
+                console.error("加载历史记录失败", e);
+            }
+        }
+
+        // --- Survey Parsing and Submission ---
+        let surveyData = null;
+
+        document.getElementById('parseBtn').addEventListener('click', async () => {
+            const url = document.getElementById('url').value;
+            if (!url) { alert('请输入问卷链接'); return; }
+            
+            document.getElementById('parseBtn').textContent = '解析中...';
+            document.getElementById('parseBtn').disabled = true;
+            try {
+                const response = await fetch('/parse', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `url=${encodeURIComponent(url)}`
+                });
+                const data = await response.json();
+                if (data.status === 'success') {
+                    surveyData = data.data;
+                    displaySurvey(surveyData);
+                } else {
+                    alert(data.message);
+                }
+            } catch (error) {
+                alert('解析出错：' + error.message);
+            } finally {
+                document.getElementById('parseBtn').textContent = '解析问卷';
+                document.getElementById('parseBtn').disabled = false;
+            }
+        });
+
+        function displaySurvey(data) {
+            document.getElementById('surveyTitle').textContent = data.title;
+            const container = document.getElementById('questionsContainer');
+            container.innerHTML = '';
+            
+            data.questions.forEach((question, index) => {
+                const card = document.createElement('div');
+                card.className = 'question-card';
+                card.id = question.id;
+                
+                let html = `<h6>${index + 1}. ${question.text} <span class="badge bg-secondary ms-2">${question.type}</span></h6>`;
+                
+                if (question.type === "单选题" || question.type === "多选题" || question.type === "下拉框") {
+                    html += `<div class="mt-2 small text-muted">设置各选项权重 (权重越高选中概率越大)</div>`;
+                    question.options.forEach((opt, optIdx) => {
+                        html += `
+                            <div class="d-flex align-items-center mt-2">
+                                <div class="flex-grow-1">${opt.text}</div>
+                                <input type="number" class="form-control form-control-sm weight-input" style="width: 80px;" data-question="${question.id}" data-option="${optIdx}" value="1" min="0" step="0.1">
+                            </div>
+                        `;
+                    });
+                } else if (question.type === "填空题") {
+                    html += `<div class="text-muted small mt-2">将由AI生成或填入默认答案。</div>`;
+                } else if (question.type === "矩阵评分题" || question.type === "量表题") {
+                    html += `
+                        <div class="d-flex gap-3 mt-2">
+                            <div>
+                                <label class="small text-muted">负向(低分)概率</label>
+                                <input type="number" class="form-control form-control-sm weight-input" data-question="${question.id}" data-option="negative" value="0.3" min="0" max="1" step="0.1">
+                            </div>
+                            <div>
+                                <label class="small text-muted">正向(高分)概率</label>
+                                <input type="number" class="form-control form-control-sm weight-input" data-question="${question.id}" data-option="positive" value="0.7" min="0" max="1" step="0.1">
+                            </div>
+                        </div>
+                    `;
+                } else if (question.type === "比重题") {
+                    html += `<div class="mt-2 small text-muted">选择最核心的选项 (将分配约60%权重)</div>`;
+                    question.options.forEach((opt, optIdx) => {
+                        html += `
+                            <div class="form-check mt-1">
+                                <input class="form-check-input weight-radio" type="radio" name="weight_${question.id}" value="${optIdx}">
+                                <label class="form-check-label">${opt.text}</label>
+                            </div>
+                        `;
+                    });
+                } else {
+                    html += `<div class="text-muted small mt-2">随机排序。</div>`;
+                }
+                card.innerHTML = html;
+                container.appendChild(card);
+            });
+            document.getElementById('surveyContent').style.display = 'block';
+        }
+
+        document.getElementById('surveyForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            // Collect weights
+            const weights = {};
+            document.querySelectorAll('.question-card').forEach(card => {
+                const qType = card.querySelector('.badge').textContent;
+                const qId = card.id;
+                
+                if (qType === '单选题' || qType === '多选题' || qType === '下拉框') {
+                    weights[qId] = {};
+                    card.querySelectorAll('.weight-input').forEach(inp => {
+                        weights[qId][inp.dataset.option] = parseFloat(inp.value) || 0;
+                    });
+                } else if (qType === '矩阵评分题' || qType === '量表题') {
+                    const inps = card.querySelectorAll('.weight-input');
+                    weights[qId] = {
+                        negative: parseFloat(inps[0].value) || 0,
+                        positive: parseFloat(inps[1].value) || 0
+                    };
+                } else if (qType === '比重题') {
+                    const sel = card.querySelector('input[type="radio"]:checked');
+                    if(sel) {
+                        weights[qId] = parseInt(sel.value);
+                    } else {
+                        // default 0
+                        weights[qId] = 0;
+                    }
+                }
+            });
+
+            const url = document.getElementById('url').value;
+            const count = document.getElementById('count').value;
+            const useAI = document.getElementById('useAI').checked;
+            const engine = document.getElementById('engine').value;
+
+            try {
+                document.getElementById('progressContainer').style.display = 'block';
+                document.getElementById('result').innerHTML = '';
+                document.getElementById('progressBar').style.width = '0%';
+                document.getElementById('progressBar').textContent = '0%';
+                document.getElementById('progressText').textContent = '准备中...';
+                document.getElementById('successCount').textContent = '0';
+                document.getElementById('failedCount').textContent = '0';
+
+                let pollInterval = setInterval(async () => {
+                    try {
+                        const res = await fetch('/progress');
+                        const data = await res.json();
+                        if (data.status === 'success') {
+                            const p = data.data;
+                            const perc = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0;
+                            document.getElementById('progressBar').style.width = perc + '%';
+                            document.getElementById('progressBar').textContent = perc + '%';
+                            
+                            document.getElementById('successCount').textContent = p.success_count;
+                            document.getElementById('failedCount').textContent = p.failed_count;
+                            
+                            if (p.should_stop) {
+                                document.getElementById('progressText').textContent = '正在停止...';
+                            } else if (p.current > 0) {
+                                document.getElementById('progressText').textContent = `填写中... ${p.current} / ${p.total}`;
+                            }
+
+                            if (!p.is_running || (p.current >= p.total && p.total > 0)) {
+                                clearInterval(pollInterval);
+                                document.getElementById('progressText').textContent = p.should_stop ? '任务停止' : '填写完成';
+                                setTimeout(() => {
+                                    document.getElementById('progressContainer').style.display = 'none';
+                                    document.getElementById('result').innerHTML = `<div class="alert alert-${p.should_stop ? 'warning' : 'success'}">任务结束！成功: ${p.success_count}, 失败: ${p.failed_count}</div>`;
+                                }, 1500);
+                            }
+                        }
+                    } catch(e) {}
+                }, 1000);
+
+                // Stop task
+                document.getElementById('stopBtn').onclick = async () => {
+                    if (confirm('确定停止?')) {
+                        await fetch('/stop', {method:'POST'});
+                    }
+                };
+
+                const res = await fetch('/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `url=${encodeURIComponent(url)}&count=${encodeURIComponent(count)}&weights=${encodeURIComponent(JSON.stringify(weights))}&useAI=${useAI}&engine=${engine}`
+                });
+                const data = await res.json();
+                if (data.status !== 'success') {
+                    clearInterval(pollInterval);
+                    document.getElementById('progressContainer').style.display = 'none';
+                    alert(data.message);
+                }
+            } catch (e) {
+                alert("请求失败");
+                document.getElementById('progressContainer').style.display = 'none';
+            }
+        });
+        
+        // init
+        loadSettings();
+    </script>
+</body>
+</html>
